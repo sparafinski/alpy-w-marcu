@@ -80,8 +80,15 @@
   .card summary{cursor:pointer;font-weight:650;min-height:28px;font-size:.88rem}
   .card details p{font-size:.91rem;margin:.3em 0 .65em}
   .card a{font-weight:680;font-size:.88rem}
-  .piste-dialog{width:min(1280px,calc(100% - 24px))}
-  .piste-image{display:block;width:100%;height:auto;max-height:68dvh;object-fit:contain;background:#102739}
+  .photo-dialog.piste-dialog{width:min(1280px,calc(100% - 24px))}
+  .piste-viewport{position:relative;height:min(61dvh,680px);overflow:hidden;background:#102739;touch-action:none;user-select:none}
+  .piste-viewport:focus-visible{outline:3px solid #5cd6c0;outline-offset:-3px}
+  .piste-viewport.zoomed{cursor:grab}
+  .piste-viewport.zoomed:active{cursor:grabbing}
+  .piste-image{position:absolute;left:50%;top:50%;display:block;height:auto;max-width:none;transform:translate(-50%,-50%);pointer-events:none}
+  .piste-controls{display:flex;align-items:center;gap:7px}
+  .piste-controls button{min-width:44px}
+  .piste-help{margin:0;font-size:.83rem;color:var(--muted)}
   .piste-source{display:block;padding:10px 16px;font-weight:650}
   .note-panel{background:white;border:1px solid var(--line);border-radius:13px;padding:16px 19px}
   .note-panel summary{cursor:pointer;font-weight:700}
@@ -442,7 +449,16 @@
 <h2 id="piste-title">Mapa tras</h2>
 <form method="dialog"><button type="submit" autofocus>Zamknij</button></form>
 </header>
-<img class="piste-image" id="piste-image" alt="">
+<div class="piste-viewport" id="piste-viewport" tabindex="0" role="region" aria-label="Powiększana mapa" aria-describedby="piste-help">
+<img class="piste-image" id="piste-image" alt="" draggable="false">
+</div>
+<div class="gallery-nav">
+<p class="piste-help" id="piste-help">Rozsuń palce, aby powiększyć mapę. Po powiększeniu przeciągnij ją palcem.</p>
+<div class="piste-controls">
+<button type="button" id="piste-out" aria-label="Pomniejsz mapę" disabled>−</button>
+<button type="button" id="piste-in" aria-label="Powiększ mapę" disabled>+</button>
+</div>
+</div>
 <a class="piste-source" id="piste-source" target="_blank" rel="noopener">Otwórz mapę w pełnym rozmiarze <span aria-hidden="true">↗</span></a>
 </dialog>
 <script>
@@ -452,6 +468,98 @@
   const title = document.getElementById('piste-title');
   const image = document.getElementById('piste-image');
   const source = document.getElementById('piste-source');
+  const viewport = document.getElementById('piste-viewport');
+  const zoomOut = document.getElementById('piste-out');
+  const zoomIn = document.getElementById('piste-in');
+  const pointers = new Map();
+  const maxZoom = 12;
+  const limit = (value, min, max) => Math.max(min, Math.min(max, value));
+  let scale = 1;
+  let x = 0;
+  let y = 0;
+  let width = 0;
+  let height = 0;
+
+  function render() {
+    const maxX = Math.max(0, (width * scale - viewport.clientWidth) / 2);
+    const maxY = Math.max(0, (height * scale - viewport.clientHeight) / 2);
+    x = limit(x, -maxX, maxX);
+    y = limit(y, -maxY, maxY);
+    image.style.transform = `translate(${x}px,${y}px) translate(-50%,-50%) scale(${scale})`;
+    viewport.classList.toggle('zoomed', scale > 1);
+    zoomOut.disabled = scale <= 1;
+    zoomIn.disabled = !width || scale >= maxZoom;
+  }
+
+  function fitImage() {
+    if (!dialog.open || !image.naturalWidth) return;
+    const fit = Math.min(viewport.clientWidth / image.naturalWidth, viewport.clientHeight / image.naturalHeight);
+    width = image.naturalWidth * fit;
+    height = image.naturalHeight * fit;
+    image.style.width = width + 'px';
+    render();
+  }
+
+  function zoom(nextScale, anchor) {
+    const next = limit(nextScale, 1, maxZoom);
+    const ratio = next / scale;
+    x = anchor.x + (x - anchor.x) * ratio;
+    y = anchor.y + (y - anchor.y) * ratio;
+    scale = next;
+  }
+
+  function describeGesture() {
+    const [first, second] = pointers.values();
+    if (!second) return {x:first.x, y:first.y, distance:0};
+    return {
+      x:(first.x + second.x) / 2,
+      y:(first.y + second.y) / 2,
+      distance:Math.hypot(first.x - second.x, first.y - second.y)
+    };
+  }
+
+  viewport.addEventListener('pointerdown', event => {
+    if (!width || event.button !== 0 || pointers.size >= 2) return;
+    pointers.set(event.pointerId, {x:event.clientX, y:event.clientY});
+    viewport.setPointerCapture(event.pointerId);
+  });
+  viewport.addEventListener('pointermove', event => {
+    if (!pointers.has(event.pointerId)) return;
+    const before = describeGesture();
+    pointers.set(event.pointerId, {x:event.clientX, y:event.clientY});
+    const after = describeGesture();
+    if (before.distance > 0 && after.distance > 0) {
+      const rect = viewport.getBoundingClientRect();
+      zoom(scale * after.distance / before.distance, {
+        x:before.x - rect.left - rect.width / 2,
+        y:before.y - rect.top - rect.height / 2
+      });
+    }
+    x += after.x - before.x;
+    y += after.y - before.y;
+    render();
+  });
+  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    viewport.addEventListener(event, pointer => pointers.delete(pointer.pointerId));
+  }
+  for (const [button, factor] of [[zoomIn, 1.5], [zoomOut, 1 / 1.5]]) {
+    button.addEventListener('click', () => {
+      zoom(scale * factor, {x:0, y:0});
+      render();
+    });
+  }
+  const panKeys = {ArrowLeft:[40,0], ArrowRight:[-40,0], ArrowUp:[0,40], ArrowDown:[0,-40]};
+  viewport.addEventListener('keydown', event => {
+    const step = panKeys[event.key];
+    if (!step || scale <= 1) return;
+    event.preventDefault();
+    x += step[0];
+    y += step[1];
+    render();
+  });
+  image.addEventListener('load', fitImage);
+  window.addEventListener('resize', fitImage);
+
   for (const link of document.querySelectorAll('.piste-map')) {
     link.setAttribute('aria-haspopup', 'dialog');
     link.addEventListener('click', event => {
@@ -459,12 +567,19 @@
       event.preventDefault();
       title.textContent = 'Mapa tras · ' + link.closest('.card').querySelector('h3').textContent;
       image.alt = title.textContent;
-      image.src = link.href;
       source.href = link.href;
       dialog.showModal();
+      image.src = link.href;
     });
   }
-  dialog.addEventListener('close', () => image.removeAttribute('src'));
+  dialog.addEventListener('close', () => {
+    pointers.clear();
+    scale = 1;
+    x = y = width = height = 0;
+    image.removeAttribute('src');
+    image.style.removeProperty('width');
+    render();
+  });
 })();
 </script>
 <script>
